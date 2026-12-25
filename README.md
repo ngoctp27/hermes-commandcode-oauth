@@ -5,14 +5,14 @@ Command Code (`commandcode.ai`) as a provider for accounts that sign in with the
 
 Hermes ships an in-tree `commandcode` API-key provider against the documented OpenAI-compatible Provider API (`/provider/v1`).
 Accounts that sign in through the CLI are not covered by it; this plugin covers them, using the
-same `/alpha/generate` endpoint the CLI uses and the sign-in it already stores.
+CLI generation API and the sign-in it already stores.
 
 ## What it provides
 
 | Hook | Behaviour |
 |---|---|
 | `register_provider` | provider `commandcode-oauth` (alias `commandcode-alpha`) |
-| `create_client` | the `/alpha/generate` transport, OpenAI-shaped: sync calls, streaming chunks, and awaitable for the async auxiliary path |
+| `create_client` | the CLI generation transport, OpenAI-shaped: sync calls, streaming chunks, and awaitable for the async auxiliary path |
 | `auth_handler`, `refresh_credential` | `hermes auth add\|status\|logout\|refresh commandcode-oauth`: import/sign in, report/remove credentials, or validate/reimport one static key without an OAuth refresh grant |
 | `fetch_models` | client-view catalog with hidden models and confirmed account plan locks filtered out |
 | `fallback_models` property | temporary live catalog bridge for OAuth pickers while upstream #122203 is pending |
@@ -34,6 +34,18 @@ usage windows use Hermes' `AccountUsageWindow`, credentials respect the active p
 error classifications include recovery hints, and screenshot tool results retain their pixels.
 Custom `default_headers` and a supplied synchronous `httpx.Client` are used by sync, streaming
 and async calls. A caller-supplied client remains the caller's responsibility to close.
+
+## Version 0.1.5 for Hermes Agent v1.1.0
+
+The fork sends the CLI wire version `1.100.3` used by `dsh-commandcode-provider`.
+Requests to the default Command Code origin use `/v1/generate`. Custom relays keep
+`/alpha/generate`. A Go-plan `upgrade_required` rejection tells the user to update
+the plugin and preserves the credential pool.
+
+The Hermes model picker offers accessible models. Call
+`discover_models(include_unavailable=True)` for rows with plan-lock details.
+When thinking is enabled, the transport replays recorded reasoning and marks older
+assistant turns whose reasoning was never recorded.
 
 ## Version 0.1.4 protocol integration
 
@@ -82,27 +94,26 @@ a structured model-not-found 404 remains a model failure.
 
 ## Install
 
-Requires Hermes **0.21.6 or later**, which includes the generic OAuth plugin auxiliary router.
-The plugin declares `auth_type="oauth_external"` so model setup uses the plugin login gate.
-Authentication imports the Command Code CLI's static key or receives one through the browser
-hand-off; inference uses `/alpha/generate` through the plugin's own client. No OAuth exchange
-or refresh grant is manufactured.
+Requires Hermes **1.1.0 or later** and the default plugin isolation mode,
+`in_process`. The plugin provides a live Python client for the CLI protocol.
+
+For a fresh install, run from this fork's directory:
 
 ```bash
-# straight from the repository
-hermes plugins install NanamiMio/hermes-commandcode-oauth
-
-# ...or by hand, as a user-level plugin
-cp -r . ~/.hermes/plugins/model-providers/commandcode-oauth/
-
-# then
-hermes auth add commandcode-oauth    # reuses the CLI sign-in, or opens the studio hand-off
-hermes model                         # pick commandcode-oauth, then a model
+profile_dir="${HERMES_HOME:-$HOME/.hermes}"
+plugin_dir="$profile_dir/plugins/model-providers/commandcode-oauth"
+mkdir -p "$plugin_dir"
+rsync -a --exclude=.git --exclude=__pycache__ ./ "$plugin_dir/"
+hermes auth add commandcode-oauth
+hermes model
 ```
 
-The plugin is listed in Hermes' catalog: `hermes plugins search commandcode` finds it and
-`hermes plugins install commandcode-oauth` installs the reviewed catalog SHA. New repository
-commits reach catalog users only after a separate catalog pin update is reviewed and merged.
+To replace an existing install, use `hermes plugins list` to locate it in the
+active profile. Stop Hermes and move the existing plugin directory outside that
+profile's `plugins/` directory as a backup. Copy this fork using the commands
+above through `rsync`, then restart Hermes. The provider ID, alias and existing
+pool credentials carry over. The upstream catalog entry installs the original
+plugin, so install this fork from its local directory.
 
 ## Notes
 
@@ -153,7 +164,7 @@ commits reach catalog users only after a separate catalog pin update is reviewed
 
 ## Disclosure
 
-The plugin calls the CLI-internal `https://api.commandcode.ai/alpha/generate` endpoint with the
+The plugin calls the CLI-internal `https://api.commandcode.ai/v1/generate` endpoint with the
 Command Code CLI's client headers, rather than the documented Provider API. Each inference call
 sends the full conversation (including system prompts and attachments), tool schemas, cwd path,
 and OS/architecture/Python version to that service. Catalog, login validation and account usage
@@ -178,7 +189,7 @@ the deployed fork. Record both SHAs; a development branch carrying unmerged Herm
 not establish upstream compatibility. The contract regressions cover the actual usage cache
 and picker, error classifier, static-key refresh command, scoped credentials and HTTP transport.
 
-Separately verified on October 8, 2026 with a real CLI credential and Hermes main `08165d5`:
+The original plugin was separately verified on October 8, 2026 with a real CLI credential and Hermes main `08165d5`:
 login import, live catalog, billing windows, a full Agent turn, sync and streaming chat, tool calls and results,
 sync compression and async titling through Hermes' auxiliary router, and vision using a generated
 blue PNG. DeepSeek V4.1 Flash handled text/tools and Qwen3.8 Omni Flash handled the image. The CLI

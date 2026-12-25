@@ -196,7 +196,7 @@ class HermesContractTest(unittest.TestCase):
     def test_usage_snapshot_round_trips_through_picker_cache(self):
         from agent.account_usage import fetch_account_usage
         from hermes_cli.inventory import _apply_usage
-        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {"HERMES_HOME": home}), \
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {"HERMES_HOME": home, "COMMANDCODE_CLI_TOKEN": "fixture-token"}), \
                 patch.object(self.module, "_http_json", side_effect=[{}, {
                     "windowLimits": {"weekly": {"used": 2, "cap": 10}}}, {}]):
             snapshot = fetch_account_usage(self.profile.name, api_key="fixture-token")

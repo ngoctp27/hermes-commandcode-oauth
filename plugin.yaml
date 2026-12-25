@@ -1,7 +1,7 @@
 name: commandcode-oauth
 kind: model-provider
-version: 0.1.4
-requires_hermes: ">=0.21.6"
+version: 0.1.5
+requires_hermes: ">=1.1.0"
 description: Command Code (commandcode.ai) as a model provider for accounts that sign in with the Command Code CLI — same endpoint and sign-in the CLI uses, through provider hooks and a temporary OAuth catalog property bridge.
 author: NanamiMio
 optional_env:

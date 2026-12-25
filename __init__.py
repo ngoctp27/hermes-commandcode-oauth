@@ -6,7 +6,7 @@ credential file or studio hand-off authenticates requests; there is no OAuth exc
 
 Upstream ships Command Code as an *API-key* profile against the OpenAI-compatible Provider API
 (``/provider/v1``). Accounts that sign in through the CLI are not covered by that profile: they
-reach models through the same ``/alpha/generate`` endpoint the CLI uses.
+reach models through the CLI generation API.
 
 The integration PR for this provider was asked to ship as an external model-provider plugin, so
 everything lives outside the tree and touches no core file, using provider hooks and a temporary
@@ -86,7 +86,7 @@ def _as_float(value: Any) -> Optional[float]:
 
 
 class CommandCodeOAuthProfile(ProviderProfile):
-    """Command Code, through the same ``/alpha/generate`` endpoint the CLI uses."""
+    """Command Code, through the CLI generation API."""
 
     @property
     def fallback_models(self) -> tuple[str, ...]:
@@ -191,7 +191,8 @@ class CommandCodeOAuthProfile(ProviderProfile):
             "login_command": ["hermes", "auth", "add", "commandcode-oauth"],
         }
 
-    def discover_models(self, **kwargs: Any) -> list[dict[str, Any]] | None:
+    def discover_models(self, *, include_unavailable: bool = False, **kwargs: Any) -> list[dict[str, Any]] | None:
+        """Give Hermes selectable rows. Detailed callers may also request locked rows."""
         token = self._credential(kwargs.get("api_key"))
         if not token:
             return None
@@ -199,7 +200,11 @@ class CommandCodeOAuthProfile(ProviderProfile):
         key = self._catalog_key(token, origin)
         models = self._catalog_cache.read(key, lambda: self.fetch_models(
             api_key=token, base_url=origin, timeout=kwargs.get("timeout", 8.0)))
-        return self._catalog_cache.rows(key) if models is not None else None
+        rows = self._catalog_cache.rows(key) if models is not None else None
+        if rows is None or include_unavailable:
+            return rows
+        by_id = {row["id"]: row for row in rows}
+        return [by_id[model] for model in models if model in by_id]
 
     def fetch_models(
         self, *, api_key: str | None = None, base_url: str | None = None, timeout: float = 8.0
@@ -318,7 +323,7 @@ commandcode_oauth = CommandCodeOAuthProfile(
     base_url=ALPHA_ORIGIN,
     auth_type="oauth_external",
     display_name="CommandCode (OAuth)",
-    description="Command Code — CLI sign-in over the same /alpha/generate endpoint the CLI uses",
+    description="Command Code — CLI sign-in over the Command Code CLI generation API",
     fallback_models=FALLBACK_MODELS,
     default_max_tokens=DEFAULT_MAX_TOKENS,
     model_capabilities=capability_overrides(),

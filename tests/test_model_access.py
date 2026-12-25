@@ -99,7 +99,7 @@ class AccountCatalogTest(unittest.TestCase):
         self.addCleanup(relay.shutdown)
         origin = f"http://127.0.0.1:{relay.server_port}"
         self.assertEqual(self.profile.fetch_models(api_key="fixture-token", base_url=origin), ["fixture/go"])
-        rows = self.profile.discover_models(api_key="fixture-token", base_url=origin)
+        rows = self.profile.discover_models(api_key="fixture-token", base_url=origin, include_unavailable=True)
         self.assertEqual([row["id"] for row in rows], ["fixture/go", "fixture/pro"])
         self.assertTrue(rows[0]["available"])
         self.assertFalse(rows[1]["available"])
@@ -114,8 +114,24 @@ class AccountCatalogTest(unittest.TestCase):
                 patch.object(self.module, "_http_json", side_effect=self.response) as request:
             self.assertEqual(self.profile.fallback_models, ())
             self.assertEqual(self.profile.fallback_models, ())
-            self.assertEqual(self.profile.discover_models()[0]["available"], False)
+            self.assertEqual(self.profile.discover_models(), [])
+            self.assertFalse(self.profile.discover_models(include_unavailable=True)[0]["available"])
             self.assertEqual(request.call_count, 4)
+
+    def test_hermes_model_picker_offers_only_selectable_models(self):
+        from hermes_cli.model_setup_flows import _plugin_flow_live_rows
+        from hermes_cli.models import merge_profile_catalog
+
+        with patch.object(self.profile, "_catalog_origin", return_value=self.profile.base_url), \
+                patch.object(self.module, "_http_json", side_effect=self.response):
+            for only_locked, expected in ((False, ["fixture/go"]), (True, [])):
+                with self.subTest(only_locked=only_locked):
+                    if only_locked:
+                        self.rows = self.rows[1:2]
+                        self.profile.fetch_models(api_key="fixture-token")
+                    live, _ = _plugin_flow_live_rows(self.profile, "fixture-token", self.profile.base_url)
+                    models = merge_profile_catalog(self.profile.name, self.profile, live)
+                    self.assertEqual(list(models or []), expected)
 
     def test_billing_outage_and_unknown_plan_do_not_publish_unverified_catalog(self):
         for plan in (None, "future-plan"):

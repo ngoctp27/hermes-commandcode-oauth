@@ -45,9 +45,11 @@ from typing import Any, Dict, Iterator, List, Optional
 if __package__:
     from .credentials import env_token, allow_cli_fallback
     from .http_support import open_credentialed
+    from .model_metadata import model_info
 else:  # Standalone fixtures also load this file outside its package.
     from credentials import env_token, allow_cli_fallback
     from http_support import open_credentialed
+    from model_metadata import model_info
 
 try:
     from .endpoints import api_origin
@@ -58,11 +60,11 @@ logger = logging.getLogger("plugins.commandcode_oauth.transport")
 
 ALPHA_ORIGIN = "https://api.commandcode.ai"
 ALPHA_PATH = "/alpha/generate"
-ALPHA_GENERATE_URL = f"{ALPHA_ORIGIN}{ALPHA_PATH}"
+CLI_GENERATE_URL = f"{ALPHA_ORIGIN}/v1/generate"
 DEFAULT_TIMEOUT_S = 180.0
 CLI_AUTH_PATH = "~/.commandcode/auth.json"
 # The CLI's own wire version: the relay uses it for capability gating.
-CLI_WIRE_VERSION = "1.87.1"
+CLI_WIRE_VERSION = "1.100.3"
 DEFAULT_MAX_TOKENS = 64_000
 
 # Dashed slugs the picker may hand us → canonical wire ids the endpoint accepts.
@@ -90,9 +92,10 @@ class CommandCodeAPIError(RuntimeError):
     profile's ``classify_api_error`` maps it to Hermes' failover reasons.
     """
 
-    def __init__(self, message: str, *, status_code: Optional[int] = None) -> None:
+    def __init__(self, message: str, *, status_code: Optional[int] = None, code: str | None = None) -> None:
         super().__init__(message)
         self.status_code = status_code
+        self.code = code
 
     @property
     def retryable(self) -> bool:
@@ -200,7 +203,7 @@ def _normalize_media_part(part: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
 
 def format_messages(
-    messages: List[Dict[str, Any]], model: str = ""
+    messages: List[Dict[str, Any]], model: str = "", *, reasoning_required: bool = False
 ) -> tuple[str, List[Dict[str, Any]]]:
     """Split out the system prompt and convert messages to the wire format.
 
@@ -264,6 +267,10 @@ def format_messages(
                     except Exception:
                         args = {"raw": args}
                 parts.append({"type": "tool-call", "toolCallId": call_id, "toolName": name, "input": args})
+            if reasoning_required:
+                parts = [p for p in parts if p["type"] != "reasoning" or str(p.get("text") or "").strip()]
+                if parts and not any(p["type"] == "reasoning" for p in parts):
+                    parts.insert(0, {"type": "reasoning", "text": "(no reasoning recorded for this earlier turn)"})
             wire_msgs.append({"role": "assistant", "content": parts or [{"type": "text", "text": ""}]})
         elif role == "tool":
             call_id = msg.get("tool_call_id") or ""
@@ -345,7 +352,10 @@ def _token_from_kwargs(api_key: Optional[str]) -> str:
 
 
 def _request_body(api_kwargs: Dict[str, Any], model: str) -> Dict[str, Any]:
-    system_prompt, wire_msgs = format_messages(api_kwargs.get("messages") or [], model)
+    info = model_info(canonical_model_id(model)) or {}
+    reasoning_required = info.get("supports_reasoning", False) and api_kwargs.get("reasoning_effort") not in ("off", "none")
+    system_prompt, wire_msgs = format_messages(api_kwargs.get("messages") or [], model,
+                                              reasoning_required=reasoning_required)
     tools = api_kwargs.get("tools")
     tool_choice = api_kwargs.get("tool_choice")
     if tool_choice == "none":
@@ -384,13 +394,14 @@ def _request_body(api_kwargs: Dict[str, Any], model: str) -> Dict[str, Any]:
 
 
 def generate_url(base_url: Optional[str] = None) -> str:
-    """``/alpha/generate`` on the account's API origin.
+    """Use the current CLI route on Command Code and the legacy route on custom relays.
 
     ``base_url`` may arrive as the Provider-API form (``…/provider/v1``) that
     ``resolve_runtime_provider`` hands out, as a bare origin, or as a self-hosted proxy, so
     reduce it to its origin before appending the route.
     """
-    return f"{api_origin(base_url)}{ALPHA_PATH}"
+    origin = api_origin(base_url)
+    return CLI_GENERATE_URL if origin.lower() == ALPHA_ORIGIN else f"{origin}{ALPHA_PATH}"
 
 
 def coerce_timeout(value: Any, default: float = DEFAULT_TIMEOUT_S) -> float:
@@ -409,19 +420,39 @@ def coerce_timeout(value: Any, default: float = DEFAULT_TIMEOUT_S) -> float:
     return default
 
 
+def _http_error(status: int, detail: str) -> CommandCodeAPIError:
+    if status == 403:
+        with contextlib.suppress(ValueError):
+            body = json.loads(detail)
+            error = body.get("error") if isinstance(body, dict) else None
+            if isinstance(error, dict) and error.get("code") == "upgrade_required":
+                minimum = error.get("minVersion")
+                requirement = f" (requires CLI wire version {minimum})" if isinstance(minimum, str) and minimum else ""
+                return CommandCodeAPIError(
+                    f"Update the Command Code OAuth plugin{requirement}. "
+                    f"The plugin sends CLI wire version {CLI_WIRE_VERSION}.",
+                    status_code=status, code="upgrade_required",
+                )
+    return CommandCodeAPIError(f"Command Code HTTP {status}: {detail[:500]}", status_code=status)
+
+
 @contextlib.contextmanager
 def _open_stream(url: str, body: Dict[str, Any], token: str, timeout: float, *, headers=None, http_client=None, session_id=None):
     req = urllib.request.Request(url)
     req.add_header("Authorization", f"Bearer {token}")
     req.add_header("Content-Type", "application/json")
-    req.add_header("User-Agent", "cli")
-    req.add_header("x-command-code-version", CLI_WIRE_VERSION)
-    req.add_header("x-cli-environment", "production")
+    cli_headers = {"User-Agent": "cli", "x-command-code-version": CLI_WIRE_VERSION,
+                   "x-cli-environment": "production"}
     req.add_header("x-taste-learning", "false")
     req.add_header("x-co-flag", "false")
     req.add_header("x-session-id", session_id or str(uuid.uuid4()))
+    for name, value in cli_headers.items():
+        req.add_header(name, value)
     for name, value in (headers or {}).items():
         req.add_header(name, value)
+    if url == CLI_GENERATE_URL:
+        for name, value in cli_headers.items():
+            req.add_header(name, value)
     req.data = json.dumps(body).encode("utf-8")
     if http_client is not None:
         import httpx
@@ -431,9 +462,7 @@ def _open_stream(url: str, body: Dict[str, Any], token: str, timeout: float, *, 
             with http_client.stream("POST", url, content=req.data, headers=dict(req.header_items()),
                                     timeout=timeout, follow_redirects=False) as response:
                 if response.status_code >= 300:
-                    detail = response.read().decode("utf-8", "replace")[:500]
-                    raise CommandCodeAPIError(f"Command Code HTTP {response.status_code}: {detail}",
-                                              status_code=response.status_code)
+                    raise _http_error(response.status_code, response.read().decode("utf-8", "replace"))
                 yield response.iter_lines()
         except httpx.HTTPError as exc:
             raise CommandCodeAPIError(f"Command Code connection failed: {exc}") from exc
@@ -444,10 +473,9 @@ def _open_stream(url: str, body: Dict[str, Any], token: str, timeout: float, *, 
     except urllib.error.HTTPError as exc:
         detail = ""
         with contextlib.suppress(Exception):
-            detail = exc.read().decode("utf-8", "replace")[:500]
-        raise CommandCodeAPIError(
-            f"Command Code HTTP {exc.code}: {detail or exc.reason}", status_code=int(exc.code)
-        ) from exc
+            with exc:
+                detail = exc.read().decode("utf-8", "replace")
+        raise _http_error(int(exc.code), detail or str(exc.reason)) from exc
     except OSError as exc:  # DNS/TLS/reset: retryable, no status
         raise CommandCodeAPIError(f"Command Code connection failed: {exc}") from exc
 
