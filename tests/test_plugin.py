@@ -254,10 +254,10 @@ class PluginTestCase(unittest.TestCase):
     def test_generate_url_honours_base_url(self):
         self.assertEqual(
             transport.generate_url("https://api.commandcode.ai/provider/v1"),
-            "https://api.commandcode.ai/alpha/generate",
+            "https://api.commandcode.ai/v1/generate",
         )
         self.assertEqual(transport.generate_url("http://127.0.0.1:9999"), "http://127.0.0.1:9999/alpha/generate")
-        self.assertEqual(transport.generate_url(""), transport.ALPHA_GENERATE_URL)
+        self.assertEqual(transport.generate_url(""), transport.CLI_GENERATE_URL)
 
     def test_canonical_model_id_accepts_prefixed_and_bare_ids(self):
         self.assertEqual(

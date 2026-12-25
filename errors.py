@@ -56,6 +56,9 @@ def classify_api_error(
     if code == 401:
         return {"reason": "auth", "retryable": False, "should_rotate_credential": True, "should_fallback": True}
     if code == 403:
+        if "upgrade_required" in (getattr(error, "code", None), error_code):
+            return {"reason": "format_error", "retryable": False,
+                    "should_rotate_credential": False, "should_fallback": True}
         # A retired model can return FORBIDDEN even with a valid account key.
         # Treat it as model-scoped so Hermes does not cool down the credential.
         retired = "has been retired" in text and ("model" in text or "tier" in text)

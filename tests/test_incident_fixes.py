@@ -1,7 +1,6 @@
 """The RPM → exhausted pool → foreign endpoint incident, using fixture credentials."""
 import json
 import unittest
-from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import test_plugin as fixtures
@@ -37,6 +36,7 @@ class IncidentFixTest(unittest.TestCase):
         from agent.error_classifier import classify_api_error, FailoverReason
         from agent.agent_runtime_helpers import recover_with_credential_pool
         from agent.turn_api_error import settle_unrecovered_error
+        from agent.turn_retry_state import TurnRetryState
         error = transport.CommandCodeAPIError(
             'The free MiniMax M3.1 Flash window has ended. Run /model and pick MiniMax M3.1 Flash.',
             status_code=403)
@@ -55,7 +55,7 @@ class IncidentFixTest(unittest.TestCase):
         with patch('agent.conversation_loop._arm_fallback_restart', return_value='prompt') as restart:
             result = settle_unrecovered_error(
                 agent, api_error=error, classified=verdict,
-                _retry=SimpleNamespace(copilot_stale_cred_retry_attempted=False),
+                _retry=TurnRetryState(),
                 status_code=403, error_msg=str(error), is_context_length_error=False,
                 is_rate_limited=False, _is_zai_coding_overload=False,
                 _provider=profile.name, _base=agent.base_url, _model=agent.model,

@@ -1,5 +1,4 @@
 """Real Hermes contracts. Set HERMES_TREE and an isolated HERMES_HOME to run."""
-import importlib.util
 import io
 import json
 import os
@@ -46,6 +45,67 @@ class HermesIntegrationTests(unittest.TestCase):
                 self.assertEqual(self.transport._request_body(kw, model)['params'].get('reasoning_effort'), expected)
         self.assertEqual(self.kwargs()['max_tokens'], 64000)
         self.assertEqual(self.kwargs(max_tokens=321)['max_tokens'], 321)
+
+    def test_go_plan_version_gate_and_hermes_classification(self):
+        import httpx
+        from agent.error_classifier import FailoverReason, classify_api_error
+
+        rejection = {"success": False, "error": {
+            "code": "upgrade_required", "status": 403, "minVersion": "1.96.0",
+            "message": "This version of Command Code is no longer supported.",
+        }}
+        requests = []
+
+        def gateway(req):
+            requests.append(req)
+            version = tuple(map(int, req.headers["x-command-code-version"].split(".")))
+            if version < (1, 96, 0):
+                return httpx.Response(403, json=rejection)
+            return httpx.Response(200, content=support._text("ok") + support.FINISH_OK)
+
+        model = "deepseek/deepseek-v4.1-flash"
+        with httpx.Client(transport=httpx.MockTransport(gateway)) as http:
+            client = self.profile.create_client(api_key="fixture-token", http_client=http,
+                                                default_headers={"User-Agent": "proxy", "X-Command-Code-Version": "1.87.1"})
+            kw = self.kwargs(model=model, reasoning_config={"effort": "medium"}, supports_reasoning=True)
+            with patch.object(self.transport, "CLI_WIRE_VERSION", "1.87.1"):
+                with self.assertRaises(self.transport.CommandCodeAPIError) as caught:
+                    client.chat.completions.create(**kw).choices
+            self.assertEqual(caught.exception.status_code, 403)
+            self.assertIn("Update the Command Code OAuth plugin", str(caught.exception))
+            self.assertIn("1.96.0", str(caught.exception))
+            verdict = classify_api_error(caught.exception, provider=self.profile.name)
+            self.assertEqual(verdict.reason, FailoverReason.format_error)
+            self.assertFalse(verdict.is_auth)
+            self.assertFalse(verdict.retryable)
+            self.assertTrue(verdict.error_context["hook_declines_rotation"])
+            response = client.chat.completions.create(**kw)
+            self.assertEqual(self.core.normalize_response(response).content, "ok")
+        req = requests[-1]
+        self.assertEqual(req.url.path, "/v1/generate")
+        self.assertEqual(req.headers.get_list("user-agent"), ["cli"])
+        self.assertEqual(req.headers["x-command-code-version"], "1.100.3")
+        self.assertEqual(req.headers["x-cli-environment"], "production")
+        self.assertEqual(json.loads(req.content)["params"]["reasoning_effort"], "low")
+
+    def test_deepseek_replays_tool_reasoning_and_pads_old_turns(self):
+        model = "deepseek/deepseek-v4.1-flash"
+        messages = [
+            {"role": "user", "content": "prompt"},
+            {"role": "assistant", "content": "answer from a previous model"},
+            {"role": "assistant", "content": None, "reasoning_content": "recorded reasoning",
+             "tool_calls": [{"id": "a", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "a", "content": "result"},
+        ]
+        for config in (None, {"enabled": False}):
+            with self.subTest(config=config):
+                kw = self.kwargs(model=model, messages=messages, reasoning_config=config, supports_reasoning=True)
+                wire = self.transport._request_body(kw, model)["params"]["messages"]
+                self.assertEqual(wire[1]["content"][0]["type"], "reasoning" if config is None else "text")
+                if config is None:
+                    self.assertEqual(wire[1]["content"][0]["text"], "(no reasoning recorded for this earlier turn)")
+                self.assertEqual(wire[2]["content"][0]["text"], "recorded reasoning")
+                self.assertEqual(wire[2]["content"][1]["toolCallId"], wire[3]["content"][0]["toolCallId"])
 
     def test_real_model_capability_lookup(self):
         from agent.models_dev import get_model_capabilities
